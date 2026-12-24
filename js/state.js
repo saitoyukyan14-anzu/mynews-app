@@ -1,6 +1,10 @@
-// iPhone の中だけに残す記録（トークン、既読、保存した記事、記事への反応）。
+// iPhone の中に残す記録（トークン、既読、保存した記事、記事への反応、送った質問や感想と返事）。
+
+import {messageId, monthOf} from './logic.js';
 
 const MAX_READ = 5000;
+const MAX_MESSAGES = 200;
+const MAX_DRAFTS = 20;
 const KEEP_REACTIONS = 120 * 24 * 60 * 60 * 1000;
 
 export function createState(storage) {
@@ -13,6 +17,9 @@ export function createState(storage) {
   const readIds = new Set(read('mynews.read', []));
   const saved = new Map(read('mynews.saved', []).map(e => [e.id, e]));
   const reactions = new Map(Object.entries(read('mynews.reactions', {})));
+  let messages = read('mynews.messages', []);   // 古い順。{id, at, entry, text, sent, reply, seen}
+  const drafts = new Map(read('mynews.drafts', []));
+  const saveMessages = () => write('mynews.messages', messages);
 
   /** 反応を記録する。記事のタグなども残し、古い月の索引を読まなくても点を計算できるようにする。 */
   function react(entry, change, now = Date.now()) {
@@ -50,6 +57,50 @@ export function createState(storage) {
     },
     reactions: () => [...reactions].map(([id, r]) => ({...r, saved: saved.has(id)})),
     clearReactions() { reactions.clear(); storage.removeItem('mynews.reactions'); },
+
+    /** 質問や感想を記録する。送るのは別に行う。記録できなかった場合は null を返す。 */
+    addMessage(entry, text, now = new Date()) {
+      const {cover, ...rest} = entry;   // 図の表紙は大きいので残さない
+      const message = {id: messageId(now), at: now.getTime(), entry: cover?.svg ? rest : entry, text, sent: false, reply: null, seen: false};
+      const before = messages, old = messages.length >= MAX_MESSAGES ? messages.find(m => m.reply && m.seen) : null;
+      messages = [...messages.filter(m => m !== old), message];
+      if (saveMessages()) return message;
+      messages = before;
+      return null;
+    },
+    messagesOf: id => messages.filter(m => m.entry.id === id),
+    unsentMessages: () => messages.filter(m => !m.sent),
+    markSent(id) { for (const m of messages) if (m.id === id) m.sent = true; saveMessages(); },
+    /** 返事を待っている質問や感想を送った月。 */
+    waitingMonths: () => [...new Set(messages.filter(m => m.sent && !m.reply).map(m => monthOf(m.id)))],
+    /** 届いた返事を記録し、増えた件数を返す。 */
+    addReplies(replies) {
+      const answered = messages.filter(m => !m.reply && Array.isArray(replies[m.id]?.blocks));
+      for (const m of answered) Object.assign(m, {sent: true, reply: replies[m.id]});
+      if (answered.length) saveMessages();
+      return answered.length;
+    },
+    /** まだ見ていない返事のある記事の id。 */
+    newReplies: () => new Set(messages.filter(m => m.reply && !m.seen).map(m => m.entry.id)),
+    markRepliesSeen(id) {
+      const fresh = messages.filter(m => m.entry.id === id && m.reply && !m.seen);
+      for (const m of fresh) m.seen = true;
+      if (fresh.length) saveMessages();
+    },
+    /** 質問や感想を送った記事を、最後にやりとりした順に返す。 */
+    messageEntries() {
+      const last = new Map();
+      for (const m of messages) last.set(m.entry.id, {entry: m.entry, at: Math.max(last.get(m.entry.id)?.at ?? 0, m.at, Date.parse(m.reply?.at) || 0)});
+      return [...last.values()].sort((a, b) => b.at - a.at).map(x => x.entry);
+    },
+    draftOf: id => drafts.get(id) ?? '',
+    /** 書きかけの文章を残す。 */
+    setDraft(id, text) {
+      drafts.delete(id);
+      if (text.trim()) drafts.set(id, text);
+      for (const old of drafts.keys()) { if (drafts.size <= MAX_DRAFTS) break; drafts.delete(old); }
+      write('mynews.drafts', [...drafts]);
+    },
 
     isRead: id => readIds.has(id),
     markRead(id) {

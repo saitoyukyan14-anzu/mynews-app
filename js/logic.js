@@ -45,6 +45,7 @@ export function tagsByCount(entries) {
 /** ホーム画面に横に並べるページ。最初に開く「すべて」から、1回のスワイプで「おすすめ」とタグに移れる順にする。 */
 export function pageList(tags) {
   return [
+    {key: 'replies', label: '返事', filter: {kind: 'replies'}, field: 'other'},
     {key: 'saved', label: '保存', filter: {kind: 'saved'}, field: 'other'},
     {key: 'unread', label: '未読', filter: {kind: 'unread'}, field: 'other'},
     {key: 'recommend', label: 'おすすめ', filter: {kind: 'recommend'}, field: 'other'},
@@ -70,6 +71,11 @@ export function dayLabel(iso, now = new Date()) {
   const [y, m, d] = iso.split('-').map(Number);
   return `${y === now.getFullYear() ? '' : `${y}年`}${m}月${d}日`;
 }
+
+/** 質問や感想の番号。「20261224-113700-abc123」の形で、先頭の年月が、返事のファイルの名前になる。 */
+export const messageId = (now, random = Math.random) =>
+  `${localDay(now).replaceAll('-', '')}-${[now.getHours(), now.getMinutes(), now.getSeconds()].map(pad).join('')}-${random().toString(36).slice(2, 8).padEnd(6, '0')}`;
+export const monthOf = id => `${id.slice(0, 4)}-${id.slice(4, 6)}`;
 
 export function timeLabel(iso, now = new Date()) {
   const d = new Date(iso);

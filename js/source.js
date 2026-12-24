@@ -94,6 +94,15 @@ export function createSource({api, token, cache, fetchFn = (...args) => fetch(..
     async month(name) {
       return (await fresh(`index/${name}.json`)).data;
     },
+    /** その月に送った質問や感想への返事。{番号: {article, at, blocks, note}}。まだ1つもない場合は空。 */
+    async replies(name) {
+      try {
+        return (await fresh(`replies/${name}.json`)).data;
+      } catch (error) {
+        if (error.kind === 'missing') return {};
+        throw error;
+      }
+    },
     /** 記事の本文。rev が同じなら内容も同じなので、保存済みのものを使う。 */
     async article(entry) {
       const key = articleKey(entry);

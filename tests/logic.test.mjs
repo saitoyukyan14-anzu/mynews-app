@@ -51,7 +51,7 @@ test('https 以外のリンクを通さない', () => {
 });
 
 test('ページの並びと、横の位置からのページの判定', () => {
-  assert.deepEqual(logic.pageList(['Claude', '研究']).map(p => p.key), ['saved', 'unread', 'recommend', 'all', 'tag:Claude', 'tag:研究']);
+  assert.deepEqual(logic.pageList(['Claude', '研究']).map(p => p.key), ['replies', 'saved', 'unread', 'recommend', 'all', 'tag:Claude', 'tag:研究']);
   assert.deepEqual(logic.keepOrder(['b', 'a'], ['a', 'c', 'b']), ['b', 'a', 'c']);
   assert.deepEqual([0, 194, 196, 780, 5000, -30].map(left => logic.pageAt(left, 390, 5)), [0, 0, 1, 2, 4, 0]);
 });

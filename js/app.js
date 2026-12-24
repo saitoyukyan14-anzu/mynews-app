@@ -1,7 +1,7 @@
 // 画面の切り替えと、記事の更新。
 
 import {filterEntries, isStale, keepOrder, pageList, sortEntries, tagsByCount, timeLabel} from './logic.js';
-import {sendPreferences} from './feedback.js';
+import {sendMessage, sendPreferences} from './feedback.js';
 import {levels} from './level.js';
 import {createPager} from './pager.js';
 import {browserCache, createSource} from './source.js';
@@ -114,9 +114,10 @@ const EMPTY = {
   unread: '未読の記事はありません。',
   saved: '保存した記事はありません。記事の右上の「保存」を押すと、ここに並びます。',
   tag: 'この属性の記事はありません。',
+  replies: '記事の終わりの欄から、Claude に質問や感想を送れます。送った記事と返事が、ここに並びます。',
   recommend: '直近2週間の記事はすべて読みました。新しい記事が届くと、好みに近い順に並びます。',
 };
-const nextMonth = key => key === 'saved' || key === 'recommend' ? undefined : months.find(m => !loadedMonths.has(m));
+const nextMonth = key => ['replies', 'saved', 'recommend'].includes(key) ? undefined : months.find(m => !loadedMonths.has(m));
 
 const problemNotice = () => problem.kind === 'auth' || problem.kind === 'missing'
   ? notice(messageOf(problem), '設定を開く', () => { location.hash = '#settings'; })
@@ -129,11 +130,23 @@ function recommended() {
   return [...(enough ? [] : [hint('好みの記録がまだ少ないので、新しい順に近い並びです。')]), ...list.map(({entry, why}) => rowOf(entry, why))];
 }
 
+/** 質問や感想を送った記事の一覧。 */
+function talked() {
+  const fresh = state.newReplies(), list = state.messageEntries();
+  if (!list.length) return [notice(EMPTY.replies)];
+  return list.map(old => {
+    const all = state.messagesOf(old.id);
+    return rowOf(entries.find(e => e.id === old.id) ?? old, fresh.has(old.id) ? '新しい返事が届いています' :
+      all.some(m => !m.sent) ? 'まだ送れていません' : all.some(m => !m.reply) ? '返事を待っています' : '');
+  });
+}
+
 const pager = createPager($('pager'), {
   start: 'all',
   render(key) {
     forgetRows();
     const {filter} = pages.find(p => p.key === key);
+    if (filter.kind === 'replies') return talked();
     if (!entries.length && filter.kind !== 'saved') {
       if (problem) return [problemNotice()];
       if (!updated) return [];  // 最初の読み込みの途中
@@ -146,8 +159,16 @@ const pager = createPager($('pager'), {
   onSettle: watchEnd,
 });
 
+/** 新しい返事の件数を、画面の上に出す。 */
+function drawReplies() {
+  const count = state.newReplies().size;
+  $('open-replies').hidden = !count;
+  $('open-replies').textContent = `返事 ${count}件`;
+}
+
 function drawTimeline() {
   drawStatus();
+  drawReplies();
   tags = keepOrder(tags, tagsByCount(entries));
   pages = pageList(tags);
   pager.setPages(pages);
@@ -203,7 +224,8 @@ function refresh() {
       }
       if (!problem) {
         lastRefresh = Date.now();
-        sendTasteIfChanged();
+        sendMessages().then(sendTasteIfChanged);
+        loadReplies();
         const latest = merge(entries, result.entries).slice(0, PREFETCH);
         source.prefetch([...latest, ...state.savedEntries()]).then(() => source.trim(state.savedIds())).catch(() => {});
       }
@@ -268,7 +290,7 @@ const goBack = () => fromTimeline ? history.back() : location.replace('#');
 
 async function openArticle(id) {
   const find = () => entries.find(e => e.id === id) ?? pending?.entries.find(e => e.id === id) ??
-    state.savedEntries().find(e => e.id === id);
+    state.savedEntries().find(e => e.id === id) ?? state.messageEntries().find(e => e.id === id);
   let entry = find();
   if (!entry) {
     // 記事を開いたまま起動し直した場合。通信を待たずに、保存済みの一覧から探す
@@ -283,6 +305,19 @@ async function openArticle(id) {
   if (location.hash !== `#a/${id}`) return;
   const page = reader(entry, {
     saved: state.isSaved(id), taste: state.voteOf(id), level: state.levelOf(id), onBack: goBack,
+    hasNewReply: state.newReplies().has(id),
+    conversation: {
+      threads: () => state.messagesOf(id).map(m => ({text: m.text, reply: m.reply, fresh: m.reply && !m.seen, state: m.sent ? '返事を待っています' : unsentReason()})),
+      draft: state.draftOf(id),
+      onDraft(text) { state.setDraft(id, text); },
+      onSend(text) {
+        if (!state.addMessage(entry, text)) return 'この iPhone に保存できませんでした。空き容量を確認してください。';
+        state.setDraft(id, '');
+        sendMessages();
+        page.talk.draw();
+        return null;
+      },
+    },
     onLevel(level, reasons) { state.setLevel(entry, level, reasons); },
     onLook(word) { state.addWord(entry, word); },
     onVote(vote, reasons) {
@@ -298,6 +333,7 @@ async function openArticle(id) {
     },
   });
   show('reader');
+  opened = {id, page};
   $('reader').replaceChildren(page.node);
   scrollTo(0, 0);
   const load = async () => {
@@ -305,6 +341,7 @@ async function openArticle(id) {
       page.fill(await source.article(entry));
       if (!page.node.isConnected) return;
       state.markRead(id);
+      watchReplies();
       eachRow(id, node => node.classList.add('read'));
       pager.invalidate('unread');
       pager.invalidate('recommend');
@@ -314,6 +351,23 @@ async function openArticle(id) {
     }
   };
   await load();
+}
+
+let replyWatcher = null;
+
+/** 開いている記事で、質問と感想の欄まで動かしたら、返事を見たことにする。 */
+function watchReplies() {
+  replyWatcher?.disconnect();
+  const {id, page} = opened;
+  if (!state.newReplies().has(id)) return;
+  replyWatcher = new IntersectionObserver(([hit]) => {
+    if (!hit.isIntersecting) return;
+    replyWatcher.disconnect();
+    state.markRepliesSeen(id);
+    drawReplies();
+    pager.invalidate('replies');
+  });
+  replyWatcher.observe(page.talk.node);
 }
 
 /** 本文の終わりまで表示し、読了の目安の4分の1（最低15秒）以上たったら、最後まで読んだと記録する。 */
@@ -365,6 +419,57 @@ async function sendTasteIfChanged() {
   }
 }
 
+/* ---- 質問や感想を送り、返事を読む ---- */
+
+let opened = null;          // 最後に開いた記事の {id, page}
+let messageProblem = '';    // 最後に送れなかった理由
+let isSending = false;
+let sending = Promise.resolve();
+
+const unsentReason = () => !state.feedbackToken
+  ? 'まだ送れていません。設定の「届く記事にも反映する」で、送信用のトークンを入力してください。'
+  : isSending ? '送っています' : `まだ送れていません。${messageProblem}次に記事を更新するときに送ります。`;
+
+/** 送れていない質問や感想を、古い順に送る。続けて呼ばれても、同じものを同時に送らない。 */
+function sendMessages() {
+  isSending = true;
+  return sending = sending.then(async () => {
+    const token = state.feedbackToken, waiting = token ? state.unsentMessages() : [];
+    isSending = true;
+    messageProblem = '';
+    opened?.page.talk.draw();
+    try {
+      for (const {id, at, entry, text} of waiting) {
+        await sendMessage({url: `${contents(FEEDBACK_REPO)}/messages/${id}.json`, token, data: {id, article: entry.id, at: new Date(at).toISOString(), text}});
+        state.markSent(id);
+      }
+    } catch (error) {
+      messageProblem = SEND_MESSAGES[error.kind] ?? SEND_MESSAGES.server;
+    }
+    isSending = false;
+    opened?.page.talk.draw();
+    redrawTalked();
+  });
+}
+
+/** 返事を待っているものがあるときだけ、返事を読む。読めなかった場合は、次の更新で読み直す。 */
+async function loadReplies() {
+  let count = 0;
+  for (const month of state.waitingMonths()) count += state.addReplies(await source.replies(month).catch(() => ({})));
+  if (!count) return;
+  if (shown === 'reader' && opened) {
+    opened.page.talk.draw();
+    watchReplies();
+  }
+  drawReplies();
+  redrawTalked();
+}
+
+/** 「返事」のページを表示中ならすぐに、そうでなければ次に近づいたときに描き直す。 */
+function redrawTalked() {
+  if (shown === 'timeline' && pager.current === 'replies') pager.redraw(); else pager.invalidate('replies');
+}
+
 function tastePart() {
   const reactions = state.reactions(), sent = state.sent;
   return tasteSettings({
@@ -379,6 +484,7 @@ function tastePart() {
       }
       if (!state.setFeedbackToken(token)) return 'トークンをこの iPhone に保存できませんでした。空き容量を確認してください。';
       sendProblem = null;
+      sendMessages();
       openSettings();
       return null;
     },
@@ -467,6 +573,10 @@ addEventListener('touchcancel', () => {
 }, {passive: true});
 
 $('fresh').onclick = () => { if (pending) apply(pending); pager.toTop(); };
+$('open-replies').onclick = () => {
+  if (pager.current === 'replies') pager.redraw();
+  pager.go('replies');
+};
 $('open-settings').onclick = () => { location.hash = '#settings'; };
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && source && Date.now() - lastRefresh > REFRESH_AFTER) refresh();

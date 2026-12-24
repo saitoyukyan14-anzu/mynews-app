@@ -108,6 +108,39 @@ const level = (start, onLevel) => voting({
   choices: [['terms', '知らない用語が多い'], ['explain', '説明が足りない'], ['amount', '内容が多すぎる']],
 }, start, onLevel);
 
+const REPLY_BLOCKS = ['text', 'list', 'code'];
+
+/**
+ * 記事への質問や感想を送る欄。threads() は [{text, state, reply, fresh}] を返す。
+ * state は返事がない場合の説明、fresh はまだ見ていない返事。onSend(text) は、記録できなかった理由の文字列か null を返す。
+ */
+function talk({threads, draft, onDraft, onSend}) {
+  const list = el('div'), status = el('p', {className: 'message', role: 'alert'});
+  const draw = () => list.replaceChildren(...threads().map(({text, state, reply}) => el('div', {className: 'exchange'},
+    el('p', {className: 'mine', textContent: text}),
+    ...(reply ? [el('h3', {textContent: 'Claude からの返事'}), ...reply.blocks.filter(b => REPLY_BLOCKS.includes(b.type)).map(b => block(b, s => [s])),
+      reply.note && el('p', {className: 'state', textContent: `次からの記事の書き方に反映：${reply.note}`})].filter(Boolean)
+      : [el('p', {className: 'state', textContent: state})]))));
+  const input = el('textarea', {id: 'talk', rows: 3, maxLength: 1000, value: draft, placeholder: '例：数字の比較が続くところが分かりづらい。〇〇の仕組みをもっと知りたい。',
+    oninput() { onDraft(this.value); }});
+  const node = el('section', {className: 'talk'},
+    el('h2', {textContent: 'Claude への質問と感想'}), list,
+    el('form', {
+      onsubmit(event) {
+        event.preventDefault();
+        const text = input.value.trim(), problem = text ? onSend(text) : null;
+        status.textContent = problem ?? '';
+        if (!problem) input.value = '';
+      },
+    }, el('label', {htmlFor: 'talk', textContent: 'もっと知りたいことや、読みづらかったところ'}), input,
+    el('button', {type: 'submit', className: 'main', textContent: '送る'}), status),
+    el('p', {className: 'state', textContent: '返事は、次に新しい記事が届くときに、ここに載ります。読みづらさの感想は、次からの記事の書き方にも反映します。'}));
+  draw();
+  return {node, draw,
+    /** まだ見ていない返事まで動かす。 */
+    reveal() { (list.children[threads().findIndex(t => t.fresh)] ?? node).scrollIntoView({behavior: 'smooth'}); }};
+}
+
 /** 用語の説明を出す、画面の下の欄。open(押した部品, 用語) で開き、同じ部品をもう一度押すと閉じる。 */
 function termPanel(onLook) {
   const name = el('b'), desc = el('p');
@@ -147,7 +180,7 @@ function termLink(text, onclick) {
 }
 
 /** 記事の画面。本文を読み込む前に見出しだけを出し、fill か fail で続きを入れる。 */
-export function reader(entry, {saved, taste: tasteStart, level: levelStart, onBack, onToggleSave, onVote, onLevel, onLook}) {
+export function reader(entry, {saved, taste: tasteStart, level: levelStart, conversation, hasNewReply, onBack, onToggleSave, onVote, onLevel, onLook}) {
   const save = el('button', {type: 'button', onclick() { showSaved(onToggleSave()); }});
   const showSaved = on => {
     save.textContent = on ? '保存済み' : '保存';
@@ -155,7 +188,8 @@ export function reader(entry, {saved, taste: tasteStart, level: levelStart, onBa
   };
   showSaved(saved);
   const body = el('div', {}, el('p', {className: 'note', role: 'status', textContent: '読み込んでいます'}));
-  const end = el('div', {}, level(levelStart, onLevel), taste(entry, tasteStart, onVote));
+  const talking = talk(conversation);
+  const end = el('div', {}, level(levelStart, onLevel), taste(entry, tasteStart, onVote), talking.node);
   const panel = termPanel(onLook);
   end.hidden = true;
   const sub = [entry.kind, ...(entry.topics ?? [])].filter(Boolean);
@@ -173,6 +207,7 @@ export function reader(entry, {saved, taste: tasteStart, level: levelStart, onBa
   return {
     node,
     end,
+    talk: talking,
     fill(article) {
       // 用語は、節ごとに最初に出たところだけを押せるようにする
       const finder = termFinder(article.terms), found = new Set();
@@ -189,7 +224,9 @@ export function reader(entry, {saved, taste: tasteStart, level: levelStart, onBa
         return block(b, mark);
       }).filter(Boolean);
       const rest = article.terms.filter(t => !found.has(t));  // 本文にない用語は、終わりに並べる
-      body.replaceChildren(summary, ...blocks,
+      const jump = hasNewReply && el('button', {type: 'button', className: 'jump', textContent: '質問や感想への返事が届いています',
+        onclick: talking.reveal});
+      body.replaceChildren(...(jump ? [jump] : []), summary, ...blocks,
         ...(rest.length ? [el('dl', {className: 'terms'},
           ...rest.flatMap(t => [el('dt', {textContent: t.term}), el('dd', {textContent: t.desc})]))] : []));
       end.hidden = false;
@@ -252,7 +289,7 @@ export function tasteSettings({summary: {liked, disliked}, count, sent, hasToken
     liked.length + disliked.length ? null : el('p', {textContent: '記録がまだ少ないので、好みは分かっていません。'}),
     list('よく反応している', liked), list('減らしている', disliked),
     el('h2', {textContent: '届く記事にも反映する'}),
-    el('p', {textContent: '好みの点を非公開の mynews-feedback に送ると、次に届く記事の選び方と書き方に反映されます。送るのは、好みの点、話題ごとの難しさ、説明を開いた用語です。記事の題名は送りませんが、用語から、読んだ記事を推測できる場合があります。'}),
+    el('p', {textContent: '好みの点を非公開の mynews-feedback に送ると、次に届く記事の選び方と書き方に反映されます。送るのは、好みの点、話題ごとの難しさ、説明を開いた用語です。記事の題名は送りませんが、用語から、読んだ記事を推測できる場合があります。記事の終わりの欄に書いた質問や感想も、どの記事についてのものかと一緒に、同じ場所に送ります。'}),
     ...(hasToken ? [el('p', {role: 'status', textContent: sent}), el('button', {type: 'button', className: 'plainbutton', textContent: '送信をやめる', onclick: onStop})] :
       [tokenSteps(tokenPage('AI news feedback', 'Write access to mynews-feedback only', 'write'), 'mynews-feedback', 'Read and write'),
         tokenForm({id: 'feedback-token', label: '好みを送るためのトークン', button: '送信を始める', waiting: '送信を確認しています', onSubmit})]),
@@ -273,6 +310,6 @@ export function settings({hasToken, needsInstall, onSubmit, onBack, onClear, ext
       tokenForm({id: 'token', label: hasToken ? '新しいトークン' : 'トークン', button: '記事を読み込む', waiting: '接続を確認しています', onSubmit}),
       extra,
       onClear && el('div', {className: 'danger'},
-        el('p', {textContent: 'トークン（好みを送るものを含む）と、この iPhone に保存した記事の本文を削除します。既読、「保存」、好みの記録は残ります。'}),
+        el('p', {textContent: 'トークン（好みを送るものを含む）と、この iPhone に保存した記事の本文を削除します。既読、「保存」、好みの記録、質問や感想と返事は残ります。'}),
         el('button', {type: 'button', textContent: 'トークンを削除', onclick: onClear}))));
 }
