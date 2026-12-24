@@ -1,6 +1,7 @@
-// iPhone の中だけに残す記録（トークン、既読、保存した記事）。
+// iPhone の中だけに残す記録（トークン、既読、保存した記事、記事への反応）。
 
 const MAX_READ = 5000;
+const KEEP_REACTIONS = 120 * 24 * 60 * 60 * 1000;
 
 export function createState(storage) {
   const read = (key, fallback) => {
@@ -11,11 +12,36 @@ export function createState(storage) {
   };
   const readIds = new Set(read('mynews.read', []));
   const saved = new Map(read('mynews.saved', []).map(e => [e.id, e]));
+  const reactions = new Map(Object.entries(read('mynews.reactions', {})));
+
+  /** 反応を記録する。記事のタグなども残し、古い月の索引を読まなくても点を計算できるようにする。 */
+  function react(entry, change, now = Date.now()) {
+    const old = reactions.get(entry.id);
+    reactions.set(entry.id, {...old, tags: entry.tags, kind: entry.kind, topics: entry.topics, source: entry.source.name, at: now, ...change});
+    for (const [id, r] of reactions) if (now - r.at > KEEP_REACTIONS) reactions.delete(id);
+    write('mynews.reactions', Object.fromEntries(reactions));
+  }
 
   return {
     get token() { return read('mynews.token', ''); },
     setToken(token) { return write('mynews.token', token); },
     clearToken() { storage.removeItem('mynews.token'); },
+
+    get feedbackToken() { return read('mynews.feedbackToken', ''); },
+    setFeedbackToken(token) { return write('mynews.feedbackToken', token); },
+    clearFeedbackToken() { storage.removeItem('mynews.feedbackToken'); storage.removeItem('mynews.sent'); },
+    /** 最後に送った好みの点。{at, body} */
+    get sent() { return read('mynews.sent', null); },
+    setSent(sent) { write('mynews.sent', sent); },
+
+    isShown: id => reactions.has(id),
+    markShown(entry, now) { if (!reactions.has(entry.id)) react(entry, {}, now); },
+    markFinished(entry, now) { if (!reactions.get(entry.id)?.finished) react(entry, {finished: true}, now); },
+    /** vote は 'more'、'less'、null（取り消し）。reasons は 'kind'、'topic'、'source' の一部。 */
+    setVote(entry, vote, reasons = [], now = undefined) { react(entry, {vote, reasons: vote === 'less' ? reasons : []}, now); },
+    voteOf(id) { const r = reactions.get(id); return {vote: r?.vote ?? null, reasons: r?.reasons ?? []}; },
+    reactions: () => [...reactions].map(([id, r]) => ({...r, saved: saved.has(id)})),
+    clearReactions() { reactions.clear(); storage.removeItem('mynews.reactions'); },
 
     isRead: id => readIds.has(id),
     markRead(id) {
@@ -41,7 +67,7 @@ export function createState(storage) {
       if (!saved.delete(entry.id)) saved.set(entry.id, entry);
       if (!write('mynews.saved', [...saved.values()])) {
         if (!saved.delete(entry.id)) saved.set(entry.id, entry);
-      }
+      } else react(entry, {});
       return saved.has(entry.id);
     },
   };

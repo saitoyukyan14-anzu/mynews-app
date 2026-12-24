@@ -42,11 +42,12 @@ export function tagsByCount(entries) {
   return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja')).map(([t]) => t);
 }
 
-/** ホーム画面に横に並べるページ。最初に開く「すべて」から、1回のスワイプでタグに移れる順にする。 */
+/** ホーム画面に横に並べるページ。最初に開く「すべて」から、1回のスワイプで「おすすめ」とタグに移れる順にする。 */
 export function pageList(tags) {
   return [
     {key: 'saved', label: '保存', filter: {kind: 'saved'}, field: 'other'},
     {key: 'unread', label: '未読', filter: {kind: 'unread'}, field: 'other'},
+    {key: 'recommend', label: 'おすすめ', filter: {kind: 'recommend'}, field: 'other'},
     {key: 'all', label: 'すべて', filter: {kind: 'all'}, field: 'other'},
     ...tags.map(tag => ({key: `tag:${tag}`, label: tag, filter: {kind: 'tag', tag}, field: fieldOf(tag)})),
   ];

@@ -1,21 +1,27 @@
 // 画面の切り替えと、記事の更新。
 
 import {filterEntries, isStale, keepOrder, pageList, sortEntries, tagsByCount, timeLabel} from './logic.js';
+import {sendPreferences} from './feedback.js';
 import {createPager} from './pager.js';
 import {browserCache, createSource} from './source.js';
 import {createState} from './state.js';
-import {articleHref, notice, pageButtons, reader, row, settings} from './view.js';
+import {preferences, recommend, summary, tally} from './taste.js';
+import {articleHref, hint, notice, pageButtons, reader, row, settings, tasteSettings} from './view.js';
 
 const REPO = 'mynews-data';
+const FEEDBACK_REPO = 'mynews-feedback';
 const REFRESH_AFTER = 10 * 60 * 1000;
+const SEND_AFTER = 60 * 60 * 1000;   // 好みの点を送る間隔の下限
+const LOOK = 1000;                   // 一覧でこの時間見えていたら、表示したとみなす（ミリ秒）
 const PREFETCH = 20;
 const PULL = 80;
 
 const isDev = ['localhost', '127.0.0.1'].includes(location.hostname);
 // GitHub Pages では「持ち主.github.io」から配信されるので、記事の持ち主も同じになる
-const api = isDev
-  ? `${location.origin}/api/repos/local/${REPO}/contents`
-  : `https://api.github.com/repos/${location.hostname.split('.')[0]}/${REPO}/contents`;
+const contents = repo => isDev
+  ? `${location.origin}/api/repos/local/${repo}/contents`
+  : `https://api.github.com/repos/${location.hostname.split('.')[0]}/${repo}/contents`;
+const api = contents(REPO);
 
 const MESSAGES = {
   auth: 'トークンが正しくないか、期限が切れています。',
@@ -46,7 +52,39 @@ let fromTimeline = false;
 let shown = 'none';
 
 const merge = (...lists) => sortEntries(new Map(lists.flat().map(e => [e.id, e])).values());
-const rowOf = e => row(e, {read: state.isRead(e.id), saved: state.isSaved(e.id)});
+const looking = new Map();
+/** 一覧で1秒以上、半分以上見えた記事を「表示した」と記録する。好みの点は、表示した件数との割合で決めるため。 */
+const looker = new IntersectionObserver(hits => {
+  for (const {target, intersectionRatio} of hits) {
+    clearTimeout(looking.get(target)?.timer);
+    const entry = looking.get(target)?.entry;
+    if (intersectionRatio < 0.5 || !entry) continue;
+    looking.get(target).timer = setTimeout(() => {
+      looker.unobserve(target);
+      looking.delete(target);
+      if (target.isConnected && shown === 'timeline') state.markShown(entry);
+    }, LOOK);
+  }
+}, {threshold: 0.5});
+
+/** 描き直して画面から外れた行を手放す。 */
+function forgetRows() {
+  for (const [node, {timer}] of looking) {
+    if (node.isConnected) continue;
+    clearTimeout(timer);
+    looker.unobserve(node);
+    looking.delete(node);
+  }
+}
+
+function rowOf(e, why) {
+  const node = row(e, {read: state.isRead(e.id), saved: state.isSaved(e.id), why});
+  if (!state.isShown(e.id)) {
+    looking.set(node, {entry: e});
+    looker.observe(node);
+  }
+  return node;
+}
 /** 同じ記事が複数のページに並ぶので、すべての行に同じ変更をする。 */
 const eachRow = (id, change) => $('pager').querySelectorAll(`a[href="${CSS.escape(articleHref(id))}"]`).forEach(change);
 
@@ -75,23 +113,33 @@ const EMPTY = {
   unread: '未読の記事はありません。',
   saved: '保存した記事はありません。記事の右上の「保存」を押すと、ここに並びます。',
   tag: 'この属性の記事はありません。',
+  recommend: '直近2週間の記事はすべて読みました。新しい記事が届くと、好みに近い順に並びます。',
 };
-const nextMonth = key => key === 'saved' ? undefined : months.find(m => !loadedMonths.has(m));
+const nextMonth = key => key === 'saved' || key === 'recommend' ? undefined : months.find(m => !loadedMonths.has(m));
 
 const problemNotice = () => problem.kind === 'auth' || problem.kind === 'missing'
   ? notice(messageOf(problem), '設定を開く', () => { location.hash = '#settings'; })
   : notice(messageOf(problem), 'もう一度読み込む', refresh);
 
+/** 「おすすめ」の並び。読んだ記事と「減らしたい」を押した記事は出さない。 */
+function recommended() {
+  const {list, enough} = recommend(entries, tally(state.reactions()), {skip: e => state.isRead(e.id) || state.voteOf(e.id).vote === 'less'});
+  if (!list.length) return [notice(EMPTY.recommend)];
+  return [...(enough ? [] : [hint('好みの記録がまだ少ないので、新しい順に近い並びです。')]), ...list.map(({entry, why}) => rowOf(entry, why))];
+}
+
 const pager = createPager($('pager'), {
   start: 'all',
   render(key) {
+    forgetRows();
     const {filter} = pages.find(p => p.key === key);
     if (!entries.length && filter.kind !== 'saved') {
       if (problem) return [problemNotice()];
       if (!updated) return [];  // 最初の読み込みの途中
     }
+    if (filter.kind === 'recommend') return recommended();
     const items = filterEntries(entries, filter, state);
-    return items.length || nextMonth(key) ? items.map(rowOf) : [notice(EMPTY[filter.kind])];
+    return items.length || nextMonth(key) ? items.map(e => rowOf(e)) : [notice(EMPTY[filter.kind])];
   },
   onChange: drawTabs,
   onSettle: watchEnd,
@@ -154,6 +202,7 @@ function refresh() {
       }
       if (!problem) {
         lastRefresh = Date.now();
+        sendTasteIfChanged();
         const latest = merge(entries, result.entries).slice(0, PREFETCH);
         source.prefetch([...latest, ...state.savedEntries()]).then(() => source.trim(state.savedIds())).catch(() => {});
       }
@@ -232,11 +281,16 @@ async function openArticle(id) {
   }
   if (location.hash !== `#a/${id}`) return;
   const page = reader(entry, {
-    saved: state.isSaved(id), onBack: goBack,
+    saved: state.isSaved(id), taste: state.voteOf(id), onBack: goBack,
+    onVote(vote, reasons) {
+      state.setVote(entry, vote, reasons);
+      pager.invalidate('recommend');
+    },
     onToggleSave() {
       const on = state.toggleSaved(entry);
-      eachRow(id, node => node.replaceWith(rowOf(entry)));
+      eachRow(id, node => node.replaceWith(rowOf(entry, node.querySelector('.why')?.textContent)));
       pager.invalidate('saved');
+      pager.invalidate('recommend');
       return on;
     },
   });
@@ -250,12 +304,82 @@ async function openArticle(id) {
       state.markRead(id);
       eachRow(id, node => node.classList.add('read'));
       pager.invalidate('unread');
+      pager.invalidate('recommend');
+      watchFinish(entry, page.end);
     } catch (error) {
       page.fail(messageOf(error), load);
     }
   };
   await load();
 }
+
+/** 本文の終わりまで表示し、読了の目安の4分の1（最低15秒）以上たったら、最後まで読んだと記録する。 */
+function watchFinish(entry, end) {
+  const start = Date.now(), need = Math.max(15, entry.minutes * 15) * 1000;
+  const watcher = new IntersectionObserver(([hit]) => {
+    if (!hit.isIntersecting) return;
+    watcher.disconnect();
+    setTimeout(() => {
+      if (!end.isConnected || location.hash !== `#a/${entry.id}`) return;
+      state.markFinished(entry);
+      pager.invalidate('recommend');
+    }, Math.max(0, start + need - Date.now()));
+  });
+  watcher.observe(end);
+}
+
+/* ---- 好みの点を送る ---- */
+
+const SEND_MESSAGES = {
+  auth: 'トークンが正しくないか、期限が切れています。',
+  denied: `${FEEDBACK_REPO} に書き込めません。トークンの対象と、Contents の Read and write を確認してください。`,
+  offline: 'GitHub に接続できません。通信の状態を確認してください。',
+  server: 'GitHub に送れませんでした。しばらくたってから試してください。',
+};
+let sendProblem = null;
+
+async function sendTaste(token) {
+  const data = preferences(tally(state.reactions())), body = JSON.stringify(data);
+  await sendPreferences({url: `${contents(FEEDBACK_REPO)}/preferences.json`, token, data});
+  state.setSent({at: Date.now(), body});
+}
+
+/** 点が変わっていたら送る。失敗しても記事は読めるので、設定画面にだけ理由を出す。 */
+async function sendTasteIfChanged() {
+  const token = state.feedbackToken, {at = 0, body} = state.sent ?? {};
+  if (!token || Date.now() - at < SEND_AFTER || body === JSON.stringify(preferences(tally(state.reactions())))) return;
+  try {
+    await sendTaste(token);
+    sendProblem = null;
+  } catch (error) {
+    sendProblem = SEND_MESSAGES[error.kind] ?? SEND_MESSAGES.server;
+  }
+}
+
+function tastePart() {
+  const reactions = state.reactions(), sent = state.sent;
+  return tasteSettings({
+    summary: summary(tally(reactions)), count: reactions.length, hasToken: Boolean(state.feedbackToken),
+    sent: sendProblem ?? (sent ? `最後に送った時刻：${timeLabel(new Date(sent.at).toISOString())}` : ''),
+    async onSubmit(token) {
+      if (!TOKEN.test(token)) return BAD_TOKEN;
+      try {
+        await sendTaste(token);
+      } catch (error) {
+        return SEND_MESSAGES[error.kind] ?? SEND_MESSAGES.server;
+      }
+      if (!state.setFeedbackToken(token)) return 'トークンをこの iPhone に保存できませんでした。空き容量を確認してください。';
+      sendProblem = null;
+      openSettings();
+      return null;
+    },
+    onStop() { state.clearFeedbackToken(); sendProblem = null; openSettings(); },
+    onClear() { state.clearReactions(); pager.redraw(); openSettings(); },
+  });
+}
+
+const TOKEN = /^[\x21-\x7e]+$/;
+const BAD_TOKEN = 'トークンに使えない文字が入っています。コピーし直してください。';
 
 function openSettings() {
   const hasToken = Boolean(state.token);
@@ -265,7 +389,7 @@ function openSettings() {
     needsInstall: navigator.standalone === false,
     onBack: hasToken ? goBack : null,
     async onSubmit(token) {
-      if (!/^[\x21-\x7e]+$/.test(token)) return 'トークンに使えない文字が入っています。コピーし直してください。';
+      if (!TOKEN.test(token)) return BAD_TOKEN;
       const candidate = makeSource(token);
       try {
         const {error} = await candidate.index(1);
@@ -282,7 +406,8 @@ function openSettings() {
       return null;
     },
     // 読み込みの途中でも確実に止まるように、開き直す。保存した本文は、開いたときに消す
-    onClear: hasToken ? () => { state.clearToken(); location.reload(); } : null,
+    onClear: hasToken ? () => { state.clearToken(); state.clearFeedbackToken(); location.reload(); } : null,
+    extra: hasToken ? tastePart() : null,
   }));
   scrollTo(0, 0);
 }

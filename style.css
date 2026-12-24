@@ -60,6 +60,8 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .item h2{margin:4px 0 6px;font-size:19px;font-weight:700;line-height:1.45;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance}
 .item p{margin:0;font-size:15px;line-height:1.65}
 .cover{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;margin-top:12px;background:var(--panel)}
+.hint{margin:0;padding:12px 16px;border-bottom:1px solid var(--line);font-size:13px;color:var(--sub)}
+.why{margin-bottom:4px;font-size:13px;font-weight:600;color:var(--hue)}
 .tags{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:10px;font-size:13px;font-weight:600;color:var(--sub)}
 .tags span:first-child{color:var(--hue)}
 .item.read h2{font-weight:300;color:var(--sub)}
@@ -96,6 +98,13 @@ figcaption cite{font-style:normal;display:block}
 .origin b{display:block;font-size:17px;font-weight:600;color:var(--hue)}
 .origin span{display:block;font-size:14px;color:var(--sub);overflow-wrap:anywhere}
 
+.sub{margin-top:4px;font-size:13px;color:var(--sub)}
+.taste{margin-top:32px;padding-top:20px;border-top:1px solid var(--line)}
+.taste p{margin:14px 0 8px;font-size:14px;line-height:1.7;color:var(--sub)}
+.votes{display:flex;flex-wrap:wrap;gap:10px}
+.votes button{min-height:44px;padding:8px 16px;border:1px solid var(--sub);border-radius:10px;font-size:15px;line-height:1.5}
+.votes button[aria-pressed=true]{border-color:var(--hue);background:var(--hue);color:var(--ground);font-weight:600}
+
 /* お知らせと設定 */
 .note{margin:28px 0;color:var(--sub)}
 .notice{padding:32px 20px;text-align:center}
@@ -111,6 +120,8 @@ article .notice{padding:32px 0}
 .settings label{display:block;font-size:15px;font-weight:600}
 .settings input{display:block;width:100%;min-height:48px;margin:6px 0 14px;padding:0 14px;border:1px solid var(--sub);border-radius:10px;background:var(--ground);color:var(--ink);font:inherit;font-size:16px}
 .settings .main{width:100%}
+.settings h3{margin:0 0 4px;font-size:16px;font-weight:600}
+.settings .plainbutton{min-height:44px;font-size:16px;font-weight:600;color:var(--hue)}
 .settings .message{margin:12px 0 0;min-height:1.9em;font-size:15px}
 .danger{margin-top:40px;padding-top:20px;border-top:1px solid var(--line)}
 .danger p{font-size:15px;line-height:1.8}
