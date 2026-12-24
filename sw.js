@@ -1,8 +1,8 @@
 // 電波のない場所でも画面を開けるように、画面のファイルを保存する。
 // 記事データは js/source.js が保存するので、ここでは扱わない。
 
-const CACHE = 'mynews-shell-v1';
-const FILES = ['./', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/logic.js', 'js/source.js', 'js/state.js', 'js/view.js',
+const CACHE = 'mynews-shell-v2';
+const FILES = ['./', 'style.css', 'manifest.webmanifest', 'js/app.js', 'js/logic.js', 'js/pager.js', 'js/source.js', 'js/state.js', 'js/view.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 const WAIT = 3000;
 

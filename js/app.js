@@ -1,9 +1,10 @@
 // 画面の切り替えと、記事の更新。
 
-import {fieldOf, filterEntries, isStale, sortEntries, tagsByCount, timeLabel} from './logic.js';
+import {filterEntries, isStale, keepOrder, pageList, sortEntries, tagsByCount, timeLabel} from './logic.js';
+import {createPager} from './pager.js';
 import {browserCache, createSource} from './source.js';
 import {createState} from './state.js';
-import {filterButtons, notice, reader, row, settings} from './view.js';
+import {articleHref, notice, pageButtons, reader, row, settings} from './view.js';
 
 const REPO = 'mynews-data';
 const REFRESH_AFTER = 10 * 60 * 1000;
@@ -36,16 +37,18 @@ let months = [];          // 記事のある月（新しい順）
 const loadedMonths = new Set();
 let updated = null;
 let problem = null;       // 最後の更新で起きた問題
-let filter = {kind: 'all'};
+let tags = [];            // ページに並べるタグの順
+let pages = pageList(tags);
 let pending = null;       // 読んでいる途中に届いた、まだ画面に出していない一覧
 let refreshing = null;
 let lastRefresh = 0;
-let timelineScroll = 0;
 let fromTimeline = false;
 let shown = 'none';
 
 const merge = (...lists) => sortEntries(new Map(lists.flat().map(e => [e.id, e])).values());
-const sameFilter = f => f.kind === filter.kind && f.tag === filter.tag;
+const rowOf = e => row(e, {read: state.isRead(e.id), saved: state.isSaved(e.id)});
+/** 同じ記事が複数のページに並ぶので、すべての行に同じ変更をする。 */
+const eachRow = (id, change) => $('pager').querySelectorAll(`a[href="${CSS.escape(articleHref(id))}"]`).forEach(change);
 
 /* ---- タイムライン ---- */
 
@@ -58,21 +61,13 @@ function drawStatus(text) {
   $('status').classList.toggle('warn', !text && Boolean(problem || stale));
 }
 
-function drawFilters() {
-  const tags = tagsByCount(entries);
-  if (filter.kind === 'tag' && !tags.includes(filter.tag)) tags.push(filter.tag);
+/** ページのボタンを描き、表示中のボタンが見える位置まで動かす。 */
+function drawTabs() {
   const box = $('filters'), left = box.scrollLeft;
-  box.replaceChildren(...filterButtons([
-    {label: 'すべて', filter: {kind: 'all'}, field: 'other'},
-    {label: '未読', filter: {kind: 'unread'}, field: 'other'},
-    {label: '保存', filter: {kind: 'saved'}, field: 'other'},
-    ...tags.map(tag => ({label: tag, filter: {kind: 'tag', tag}, field: fieldOf(tag)})),
-  ], sameFilter, f => {
-    filter = f;
-    drawTimeline();
-    scrollTo(0, 0);
-  }));
+  box.replaceChildren(...pageButtons(pages, pager.current, key => pager.go(key)));
   box.scrollLeft = left;
+  const tab = box.querySelector('[aria-pressed=true]');
+  box.scrollTo({left: tab.offsetLeft - (box.clientWidth - tab.offsetWidth) / 2, behavior: 'smooth'});
 }
 
 const EMPTY = {
@@ -81,14 +76,34 @@ const EMPTY = {
   saved: '保存した記事はありません。記事の右上の「保存」を押すと、ここに並びます。',
   tag: 'この属性の記事はありません。',
 };
-const nextMonth = () => filter.kind === 'saved' ? undefined : months.find(m => !loadedMonths.has(m));
+const nextMonth = key => key === 'saved' ? undefined : months.find(m => !loadedMonths.has(m));
+
+const problemNotice = () => problem.kind === 'auth' || problem.kind === 'missing'
+  ? notice(messageOf(problem), '設定を開く', () => { location.hash = '#settings'; })
+  : notice(messageOf(problem), 'もう一度読み込む', refresh);
+
+const pager = createPager($('pager'), {
+  start: 'all',
+  render(key) {
+    const {filter} = pages.find(p => p.key === key);
+    if (!entries.length && filter.kind !== 'saved') {
+      if (problem) return [problemNotice()];
+      if (!updated) return [];  // 最初の読み込みの途中
+    }
+    const items = filterEntries(entries, filter, state);
+    return items.length || nextMonth(key) ? items.map(rowOf) : [notice(EMPTY[filter.kind])];
+  },
+  onChange: drawTabs,
+  onSettle: watchEnd,
+});
 
 function drawTimeline() {
   drawStatus();
-  drawFilters();
-  const items = filterEntries(entries, filter, state);
-  $('list').replaceChildren(...items.map(e => row(e, {read: state.isRead(e.id), saved: state.isSaved(e.id)})));
-  if (!items.length && !nextMonth()) $('list').append(notice(EMPTY[filter.kind]));
+  tags = keepOrder(tags, tagsByCount(entries));
+  pages = pageList(tags);
+  pager.setPages(pages);
+  pager.redraw();
+  drawTabs();
   $('fresh').hidden = !pending;
   watchEnd();
 }
@@ -125,7 +140,7 @@ function refresh() {
       accept(result);
       const known = new Set(entries.map(e => e.id));
       const count = result.entries.filter(e => !known.has(e.id)).length;
-      const reading = shown === 'reader' || scrollY > 200;
+      const reading = shown === 'reader' || pager.page.node.scrollTop > 200;
       if (!entries.length || !reading) {
         apply(result);
       } else if (count) {
@@ -147,9 +162,7 @@ function refresh() {
       if (entries.length) drawStatus();
       else {
         drawStatus('');
-        $('list').replaceChildren(error.kind === 'auth' || error.kind === 'missing'
-          ? notice(messageOf(error), '設定を開く', () => { location.hash = '#settings'; })
-          : notice(messageOf(error), 'もう一度読み込む', refresh));
+        pager.redraw();
       }
     } finally {
       refreshing = null;
@@ -158,32 +171,45 @@ function refresh() {
   return refreshing;
 }
 
-const endWatcher = new IntersectionObserver(async ([hit]) => {
-  const month = nextMonth();
-  if (!hit.isIntersecting || !month || shown !== 'timeline') return;
+let endWatcher = null;
+
+/** 表示中のページの終わりが近づいたら、前の月の記事を読む。 */
+function watchEnd() {
+  endWatcher?.disconnect();
+  const {node, end} = pager.page;
+  end.replaceChildren();
+  if (!nextMonth(pager.current)) return;
+  endWatcher = new IntersectionObserver(([hit]) => {
+    if (hit.isIntersecting && shown === 'timeline') loadOlder(end);
+  }, {root: node, rootMargin: '600px 0px'});
+  endWatcher.observe(end);
+}
+
+let loadingOlder = false;
+
+async function loadOlder(end) {
+  const month = nextMonth(pager.current);
+  if (!month || loadingOlder) return;
+  loadingOlder = true;
   endWatcher.disconnect();
-  $('end').textContent = '前の月の記事を読み込んでいます';
+  end.textContent = '前の月の記事を読み込んでいます';
   try {
     const older = await source.month(month);
     loadedMonths.add(month);
     state.updateSaved(older);
     entries = merge(entries, older);
+    loadingOlder = false;
     drawTimeline();
   } catch (error) {
-    $('end').replaceChildren(notice(messageOf(error), 'もう一度読み込む', watchEnd));
+    loadingOlder = false;
+    end.replaceChildren(notice(messageOf(error), 'もう一度読み込む', watchEnd));
   }
-}, {rootMargin: '600px'});
-
-function watchEnd() {
-  endWatcher.disconnect();
-  $('end').replaceChildren();
-  if (nextMonth()) endWatcher.observe($('end'));
 }
 
 /* ---- 画面の切り替え ---- */
 
 function show(name) {
-  if (shown === 'timeline') timelineScroll = scrollY;
+  if (shown === 'timeline' && name !== 'timeline') pager.hide();
   shown = name;
   for (const id of ['timeline', 'reader', 'settings']) $(id).hidden = id !== name;
 }
@@ -209,7 +235,8 @@ async function openArticle(id) {
     saved: state.isSaved(id), onBack: goBack,
     onToggleSave() {
       const on = state.toggleSaved(entry);
-      $(`row-${id}`)?.replaceWith(row(entry, {read: true, saved: on}));
+      eachRow(id, node => node.replaceWith(rowOf(entry)));
+      pager.invalidate('saved');
       return on;
     },
   });
@@ -221,7 +248,8 @@ async function openArticle(id) {
       page.fill(await source.article(entry));
       if (!page.node.isConnected) return;
       state.markRead(id);
-      $(`row-${id}`)?.classList.add('read');
+      eachRow(id, node => node.classList.add('read'));
+      pager.invalidate('unread');
     } catch (error) {
       page.fail(messageOf(error), load);
     }
@@ -265,18 +293,30 @@ function route() {
   if (hash.startsWith('#a/')) return openArticle(hash.slice(3));
   const first = shown !== 'timeline';
   show('timeline');
-  if (first) scrollTo(0, timelineScroll);
+  if (first) {
+    scrollTo(0, 0);
+    pager.show();
+    drawTabs();
+    watchEnd();
+  }
   if (!lastRefresh) refresh();
 }
 
 /* ---- 操作 ---- */
 
 // 下に引いて更新
-let pullFrom = null;
-addEventListener('touchstart', e => { pullFrom = shown === 'timeline' && scrollY <= 0 ? e.touches[0].clientY : null; }, {passive: true});
+let pullFrom = null, pullSide = 0;
+addEventListener('touchstart', e => {
+  pullFrom = shown === 'timeline' && pager.page.node.scrollTop <= 0 ? e.touches[0].clientY : null;
+  pullSide = e.touches[0].clientX;
+}, {passive: true});
 addEventListener('touchmove', e => {
   if (pullFrom == null || refreshing) return;
   const distance = e.touches[0].clientY - pullFrom;
+  if (Math.abs(e.touches[0].clientX - pullSide) > Math.max(10, Math.abs(distance))) {  // 横に動かしている
+    pullFrom = null;
+    return drawStatus();
+  }
   if (distance > PULL) drawStatus('指を離すと更新します');
   else if (distance > 20) drawStatus('下に引くと更新します');
 }, {passive: true});
@@ -292,7 +332,7 @@ addEventListener('touchcancel', () => {
   pullFrom = null;
 }, {passive: true});
 
-$('fresh').onclick = () => { if (pending) apply(pending); scrollTo(0, 0); };
+$('fresh').onclick = () => { if (pending) apply(pending); pager.toTop(); };
 $('open-settings').onclick = () => { location.hash = '#settings'; };
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && source && Date.now() - lastRefresh > REFRESH_AFTER) refresh();
@@ -303,6 +343,7 @@ addEventListener('hashchange', e => {
 });
 
 history.scrollRestoration = 'manual';
+pager.setPages(pages);
 if (!source) cache.clear().catch(() => {});
 route();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

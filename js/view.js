@@ -26,7 +26,7 @@ export const articleHref = id => `#a/${id}`;
 /** タイムラインの1件。 */
 export function row(entry, {read, saved}) {
   const src = entry.cover?.svg ? svgUrl(entry.cover.svg) : httpsUrl(entry.cover?.url);
-  return el('a', {className: `item${read ? ' read' : ''}`, href: articleHref(entry.id), id: `row-${entry.id}`, field: fieldOf(entry.tags[0])},
+  return el('a', {className: `item${read ? ' read' : ''}`, href: articleHref(entry.id), field: fieldOf(entry.tags[0])},
     from(entry, saved && el('span', {textContent: '保存済み'})),
     heading('h2', entry.title),
     el('p', {textContent: entry.lead}),
@@ -104,11 +104,10 @@ export function notice(message, label, onclick) {
     label && el('button', {type: 'button', className: 'main', textContent: label, onclick}));
 }
 
-/** 絞り込みのボタン。filters は [{label, filter, field}]。 */
-export function filterButtons(filters, isCurrent, onPick) {
-  return filters.map(f => el('button', {
-    type: 'button', textContent: f.label, field: f.field, 'aria-pressed': String(isCurrent(f.filter)),
-    onclick: () => onPick(f.filter),
+/** ページを選ぶボタン。pages は [{key, label, field}]。 */
+export function pageButtons(pages, current, onPick) {
+  return pages.map(p => el('button', {
+    type: 'button', textContent: p.label, field: p.field, 'aria-pressed': String(p.key === current), onclick: () => onPick(p.key),
   }));
 }
 

@@ -42,6 +42,22 @@ export function tagsByCount(entries) {
   return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ja')).map(([t]) => t);
 }
 
+/** ホーム画面に横に並べるページ。最初に開く「すべて」から、1回のスワイプでタグに移れる順にする。 */
+export function pageList(tags) {
+  return [
+    {key: 'saved', label: '保存', filter: {kind: 'saved'}, field: 'other'},
+    {key: 'unread', label: '未読', filter: {kind: 'unread'}, field: 'other'},
+    {key: 'all', label: 'すべて', filter: {kind: 'all'}, field: 'other'},
+    ...tags.map(tag => ({key: `tag:${tag}`, label: tag, filter: {kind: 'tag', tag}, field: fieldOf(tag)})),
+  ];
+}
+
+/** 今のタグの順を保ち、新しく増えたタグを後ろに加える。使っている間に並びが変わらないようにするため。 */
+export const keepOrder = (order, tags) => [...order, ...tags.filter(t => !order.includes(t))];
+
+/** 横のスクロールの位置から、半分以上見えているページの番号を返す。 */
+export const pageAt = (left, width, count) => Math.min(count - 1, Math.max(0, Math.round(left / width)));
+
 const pad = n => String(n).padStart(2, '0');
 const localDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 

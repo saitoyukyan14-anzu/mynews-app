@@ -50,6 +50,12 @@ test('https 以外のリンクを通さない', () => {
   for (const bad of ['javascript:alert(1)', 'http://example.com', 'data:text/html,x', '', undefined]) assert.equal(logic.httpsUrl(bad), null);
 });
 
+test('ページの並びと、横の位置からのページの判定', () => {
+  assert.deepEqual(logic.pageList(['Claude', '研究']).map(p => p.key), ['saved', 'unread', 'all', 'tag:Claude', 'tag:研究']);
+  assert.deepEqual(logic.keepOrder(['b', 'a'], ['a', 'c', 'b']), ['b', 'a', 'c']);
+  assert.deepEqual([0, 194, 196, 780, 5000, -30].map(left => logic.pageAt(left, 390, 5)), [0, 0, 1, 2, 4, 0]);
+});
+
 test('絞り込みとタグの順', () => {
   const list = [entry('a', '2026-12-24T00:00:00Z', '2026-12-20', ['Claude', '研究']), entry('b', '2026-12-23T00:00:00Z')];
   const state = createState(storage());
