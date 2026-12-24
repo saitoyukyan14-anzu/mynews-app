@@ -34,7 +34,7 @@ export function tally(reactions, now = Date.now()) {
   const sum = {}, counts = {};
   let total = 0;
   for (const r of reactions) {
-    const weight = 0.5 ** (Math.max(0, now - r.at) / DAY / HALF_LIFE);
+    const weight = weightOf(r.at, now);
     const good = (r.finished ? POINTS.finished : 0) + (r.saved ? POINTS.saved : 0) + (r.vote === 'more' ? POINTS.more : 0);
     const groups = features(r), reasons = r.reasons ?? [];
     const cut = r.vote !== 'less' ? [] : reasons.length ? reasons.flatMap(x => REASONS[x] ?? []) : Object.keys(groups);
@@ -52,6 +52,9 @@ export function tally(reactions, now = Date.now()) {
   for (const key of pairs) scores[key] = (sum[key] + PRIOR * scores[parentOf(key)]) / (counts[key] + PRIOR);
   return {scores, counts, sums: sum, total};
 }
+
+/** 反応の重み。30日で半分になる。 */
+export const weightOf = (at, now) => 0.5 ** (Math.max(0, now - at) / DAY / HALF_LIFE);
 
 const valueOf = (key, scores) => scores[key] ?? (key.startsWith('pair:') ? scores[parentOf(key)] : null) ?? 0;
 

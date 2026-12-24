@@ -1,6 +1,6 @@
 // 画面の部品。記事の文字列はすべて textContent で入れ、HTML として解釈しない。
 
-import {dayLabel, fieldOf, httpsUrl, phrases, richParts} from './logic.js';
+import {dayLabel, fieldOf, httpsUrl, phrases, richParts, splitTerms, termFinder} from './logic.js';
 
 export function el(name, props = {}, ...kids) {
   const node = document.createElement(name);
@@ -13,7 +13,8 @@ export function el(name, props = {}, ...kids) {
   return node;
 }
 
-const rich = text => richParts(text).map(([kind, s]) => kind === 'text' ? s : el(kind, {textContent: s}));
+/** mark は、文字列の中の用語を押せる部品に変える関数。 */
+const rich = (text, mark) => richParts(text).flatMap(([kind, s]) => kind === 'text' ? mark(s) : [el(kind, {}, ...mark(s))]);
 const heading = (name, text) => el(name, {}, ...phrases(text).flatMap((p, i) => i ? [el('wbr'), p] : [p]));
 const svgUrl = svg => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 const tagRow = tags => el('div', {className: 'tags'}, ...tags.map(t => el('span', {textContent: t})));
@@ -53,11 +54,11 @@ function figure(b) {
   return el('figure', {}, pan, caption);
 }
 
-function block(b) {
+function block(b, mark) {
   switch (b.type) {
-    case 'text': return el('p', {}, ...rich(b.text));
+    case 'text': return el('p', {}, ...rich(b.text, mark));
     case 'heading': return heading('h2', b.text);
-    case 'list': return el('ul', {className: 'plain'}, ...b.items.map(i => el('li', {}, ...rich(i))));
+    case 'list': return el('ul', {className: 'plain'}, ...b.items.map(i => el('li', {}, ...rich(i, mark))));
     case 'code': return el('pre', {}, el('code', {textContent: b.text}));
     case 'image': case 'diagram': return figure(b);
     default: return null;
@@ -73,12 +74,10 @@ function originLink(source) {
 
 const toggle = (text, on, onclick) => el('button', {type: 'button', textContent: text, 'aria-pressed': String(on), onclick});
 
-/** 記事の終わりに置く、好みのボタン。onVote(vote, reasons) を呼ぶ。 */
-function taste(entry, start, onVote) {
+/** 記事の終わりに置くボタン。options は [値, 文字] の並び。ask の値を選ぶと、理由の選択肢 choices も出す。onVote(vote, reasons) を呼ぶ。 */
+function voting({label, options, ask, question, choices}, start, onVote) {
   let {vote, reasons} = start;
-  const node = el('section', {className: 'taste', 'aria-label': '好みの記録'});
-  const choices = [entry.kind && ['kind', `種類「${entry.kind}」`], entry.topics?.length && ['topic', `話題「${entry.topics.join('・')}」`],
-    ['source', `掲載元「${entry.source.name}」`]].filter(Boolean);
+  const node = el('section', {className: 'taste', 'aria-label': label});
   const change = (nextVote, nextReasons) => {
     [vote, reasons] = [nextVote, nextReasons];
     onVote(vote, reasons);
@@ -87,18 +86,68 @@ function taste(entry, start, onVote) {
   function draw() {
     node.replaceChildren(
       el('div', {className: 'votes'},
-        toggle('もっと見たい', vote === 'more', () => change(vote === 'more' ? null : 'more', [])),
-        toggle('減らしたい', vote === 'less', () => change(vote === 'less' ? null : 'less', []))),
-      ...(vote === 'less' ? [el('p', {textContent: '減らすものを選べます。選ばない場合は、全体を少しずつ減らします。'}),
+        ...options.map(([key, text]) => toggle(text, vote === key, () => change(vote === key ? null : key, [])))),
+      ...(vote === ask ? [el('p', {textContent: question}),
         el('div', {className: 'votes'}, ...choices.map(([key, text]) => toggle(text, reasons.includes(key),
-          () => change('less', reasons.includes(key) ? reasons.filter(r => r !== key) : [...reasons, key]))))] : []));
+          () => change(ask, reasons.includes(key) ? reasons.filter(r => r !== key) : [...reasons, key]))))] : []));
   }
   draw();
   return node;
 }
 
+const taste = (entry, start, onVote) => voting({
+  label: '好みの記録', options: [['more', 'もっと見たい'], ['less', '減らしたい']], ask: 'less',
+  question: '減らすものを選べます。選ばない場合は、全体を少しずつ減らします。',
+  choices: [entry.kind && ['kind', `種類「${entry.kind}」`], entry.topics?.length && ['topic', `話題「${entry.topics.join('・')}」`],
+    ['source', `掲載元「${entry.source.name}」`]].filter(Boolean),
+}, start, onVote);
+
+const level = (start, onLevel) => voting({
+  label: '難しさの記録', options: [['hard', '難しかった'], ['easy', 'やさしすぎた']], ask: 'hard',
+  question: '難しかった理由を選べます。同じ話題の記事の書き方に反映します。',
+  choices: [['terms', '知らない用語が多い'], ['explain', '説明が足りない'], ['amount', '内容が多すぎる']],
+}, start, onLevel);
+
+/** 用語の説明を出す、画面の下の欄。open(押した部品, 用語) で開き、同じ部品をもう一度押すと閉じる。 */
+function termPanel(onLook) {
+  const name = el('b'), desc = el('p');
+  const node = el('div', {className: 'tip', hidden: true}, el('div', {'aria-live': 'polite'}, name, desc),
+    el('button', {type: 'button', textContent: '閉じる', onclick: () => close()}));
+  let from = null;
+  function close() {
+    from?.setAttribute('aria-expanded', 'false');
+    from = null;
+    node.hidden = true;
+  }
+  function open(target, term) {
+    const same = from === target;
+    close();
+    if (same) return;
+    from = target;
+    from.setAttribute('aria-expanded', 'true');
+    name.textContent = term.term;
+    desc.textContent = term.desc;
+    node.hidden = false;
+    // 押した用語が、下の欄に隠れないようにする
+    const hidden = target.getBoundingClientRect().bottom + 16 - node.getBoundingClientRect().top;
+    if (hidden > 0) scrollBy({top: hidden, behavior: 'smooth'});
+    onLook(term.term);
+  }
+  return {node, open, close};
+}
+
+/** 押すと説明が出る用語。button は文の途中で改行できないので span を使う。 */
+function termLink(text, onclick) {
+  return el('span', {className: 'term', role: 'button', tabIndex: 0, 'aria-expanded': 'false', textContent: text, onclick,
+    onkeydown(event) {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      onclick.call(this, event);
+    }});
+}
+
 /** 記事の画面。本文を読み込む前に見出しだけを出し、fill か fail で続きを入れる。 */
-export function reader(entry, {saved, taste: start, onBack, onToggleSave, onVote}) {
+export function reader(entry, {saved, taste: tasteStart, level: levelStart, onBack, onToggleSave, onVote, onLevel, onLook}) {
   const save = el('button', {type: 'button', onclick() { showSaved(onToggleSave()); }});
   const showSaved = on => {
     save.textContent = on ? '保存済み' : '保存';
@@ -106,24 +155,43 @@ export function reader(entry, {saved, taste: start, onBack, onToggleSave, onVote
   };
   showSaved(saved);
   const body = el('div', {}, el('p', {className: 'note', role: 'status', textContent: '読み込んでいます'}));
-  const end = taste(entry, start, onVote);
+  const end = el('div', {}, level(levelStart, onLevel), taste(entry, tasteStart, onVote));
+  const panel = termPanel(onLook);
   end.hidden = true;
   const sub = [entry.kind, ...(entry.topics ?? [])].filter(Boolean);
-  const node = el('div', {field: fieldOf(entry.tags[0])},
+  const node = el('div', {
+    field: fieldOf(entry.tags[0]),
+    onclick(event) { if (!event.target.closest('.term, .tip')) panel.close(); },
+    onkeydown(event) { if (event.key === 'Escape') panel.close(); },
+  },
     el('div', {className: 'bar'}, el('button', {type: 'button', textContent: '戻る', onclick: onBack}), save),
     el('article', {},
       from(entry, el('span', {textContent: `約${entry.minutes}分`})),
       heading('h1', entry.title), tagRow(entry.tags), sub.length > 0 && el('div', {className: 'sub', textContent: sub.join('　')}),
-      body, end, originLink(entry.source)));
+      body, end, originLink(entry.source)),
+    panel.node);
   return {
     node,
     end,
     fill(article) {
-      body.replaceChildren(
-        el('ul', {className: 'summary'}, ...article.summary.map(s => el('li', {textContent: s}))),
-        ...article.blocks.map(block).filter(Boolean),
-        ...(article.terms.length ? [el('dl', {className: 'terms'},
-          ...article.terms.flatMap(t => [el('dt', {textContent: t.term}), el('dd', {textContent: t.desc})]))] : []));
+      // 用語は、節ごとに最初に出たところだけを押せるようにする
+      const finder = termFinder(article.terms), found = new Set();
+      let seen = new Set();
+      const mark = text => splitTerms(text, finder, seen).map(([term, s]) => {
+        if (!term) return s;
+        found.add(term);
+        return termLink(s, function () { panel.open(this, term); });
+      });
+      const summary = el('ul', {className: 'summary'}, ...article.summary.map(s => el('li', {}, ...mark(s))));
+      seen = new Set();
+      const blocks = article.blocks.map(b => {
+        if (b.type === 'heading') seen = new Set();
+        return block(b, mark);
+      }).filter(Boolean);
+      const rest = article.terms.filter(t => !found.has(t));  // 本文にない用語は、終わりに並べる
+      body.replaceChildren(summary, ...blocks,
+        ...(rest.length ? [el('dl', {className: 'terms'},
+          ...rest.flatMap(t => [el('dt', {textContent: t.term}), el('dd', {textContent: t.desc})]))] : []));
       end.hidden = false;
     },
     fail(message, onRetry) {
@@ -184,11 +252,11 @@ export function tasteSettings({summary: {liked, disliked}, count, sent, hasToken
     liked.length + disliked.length ? null : el('p', {textContent: '記録がまだ少ないので、好みは分かっていません。'}),
     list('よく反応している', liked), list('減らしている', disliked),
     el('h2', {textContent: '届く記事にも反映する'}),
-    el('p', {textContent: '好みの点を非公開の mynews-feedback に送ると、次に届く記事の選び方に反映されます。送るのは点だけで、どの記事を読んだかは送りません。'}),
+    el('p', {textContent: '好みの点を非公開の mynews-feedback に送ると、次に届く記事の選び方と書き方に反映されます。送るのは、好みの点、話題ごとの難しさ、説明を開いた用語です。記事の題名は送りませんが、用語から、読んだ記事を推測できる場合があります。'}),
     ...(hasToken ? [el('p', {role: 'status', textContent: sent}), el('button', {type: 'button', className: 'plainbutton', textContent: '送信をやめる', onclick: onStop})] :
       [tokenSteps(tokenPage('AI news feedback', 'Write access to mynews-feedback only', 'write'), 'mynews-feedback', 'Read and write'),
         tokenForm({id: 'feedback-token', label: '好みを送るためのトークン', button: '送信を始める', waiting: '送信を確認しています', onSubmit})]),
-    count > 0 && el('div', {className: 'danger'}, el('p', {textContent: '好みの記録をすべて消します。既読と「保存」の記録は残ります。'}),
+    count > 0 && el('div', {className: 'danger'}, el('p', {textContent: '好みと難しさの記録をすべて消します。既読と「保存」の記録は残ります。'}),
       el('button', {type: 'button', textContent: '好みの記録を消す', onclick: onClear})));
 }
 

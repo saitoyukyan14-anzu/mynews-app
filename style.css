@@ -104,6 +104,16 @@ figcaption cite{font-style:normal;display:block}
 .votes{display:flex;flex-wrap:wrap;gap:10px}
 .votes button{min-height:44px;padding:8px 16px;border:1px solid var(--sub);border-radius:10px;font-size:15px;line-height:1.5}
 .votes button[aria-pressed=true]{border-color:var(--hue);background:var(--hue);color:var(--ground);font-weight:600}
+.taste+.taste{margin-top:20px}
+
+/* 用語の説明 */
+.term{cursor:pointer;text-decoration:underline dotted var(--hue);text-decoration-thickness:2px;text-underline-offset:5px;-webkit-tap-highlight-color:transparent}
+.term[aria-expanded=true]{background:var(--panel);color:var(--hue)}
+.tip{position:fixed;left:0;right:0;bottom:0;z-index:3;display:flex;align-items:flex-start;gap:12px;max-width:520px;margin:0 auto;padding:16px 8px calc(16px + env(safe-area-inset-bottom)) 20px;background:var(--panel);border-top:4px solid var(--hue)}
+.tip div{flex:1;min-width:0;overflow-wrap:break-word}
+.tip b{font-size:16px;font-weight:600}
+.tip p{margin:4px 0 0;font-size:16px;line-height:1.7}
+.tip button{flex:none;min-height:44px;padding:0 12px;margin-top:-8px;font-size:15px;font-weight:600;color:var(--hue)}
 
 /* お知らせと設定 */
 .note{margin:28px 0;color:var(--sub)}

@@ -40,6 +40,14 @@ export function createState(storage) {
     /** vote は 'more'、'less'、null（取り消し）。reasons は 'kind'、'topic'、'source' の一部。 */
     setVote(entry, vote, reasons = [], now = undefined) { react(entry, {vote, reasons: vote === 'less' ? reasons : []}, now); },
     voteOf(id) { const r = reactions.get(id); return {vote: r?.vote ?? null, reasons: r?.reasons ?? []}; },
+    /** level は 'hard'、'easy'、null（取り消し）。reasons は 'terms'、'explain'、'amount' の一部。 */
+    setLevel(entry, level, reasons = [], now = undefined) { react(entry, {level, hard: level === 'hard' ? reasons : []}, now); },
+    levelOf(id) { const r = reactions.get(id); return {vote: r?.level ?? null, reasons: r?.hard ?? []}; },
+    /** 説明を開いた用語を記録する。 */
+    addWord(entry, word, now) {
+      const words = reactions.get(entry.id)?.words ?? [];
+      if (!words.includes(word)) react(entry, {words: [...words, word]}, now);
+    },
     reactions: () => [...reactions].map(([id, r]) => ({...r, saved: saved.has(id)})),
     clearReactions() { reactions.clear(); storage.removeItem('mynews.reactions'); },
 

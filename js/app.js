@@ -2,6 +2,7 @@
 
 import {filterEntries, isStale, keepOrder, pageList, sortEntries, tagsByCount, timeLabel} from './logic.js';
 import {sendPreferences} from './feedback.js';
+import {levels} from './level.js';
 import {createPager} from './pager.js';
 import {browserCache, createSource} from './source.js';
 import {createState} from './state.js';
@@ -281,7 +282,9 @@ async function openArticle(id) {
   }
   if (location.hash !== `#a/${id}`) return;
   const page = reader(entry, {
-    saved: state.isSaved(id), taste: state.voteOf(id), onBack: goBack,
+    saved: state.isSaved(id), taste: state.voteOf(id), level: state.levelOf(id), onBack: goBack,
+    onLevel(level, reasons) { state.setLevel(entry, level, reasons); },
+    onLook(word) { state.addWord(entry, word); },
     onVote(vote, reasons) {
       state.setVote(entry, vote, reasons);
       pager.invalidate('recommend');
@@ -338,8 +341,14 @@ const SEND_MESSAGES = {
 };
 let sendProblem = null;
 
+/** 送る内容。好みの点と、難しさの集計。 */
+function feedback() {
+  const reactions = state.reactions();
+  return {...preferences(tally(reactions)), level: levels(reactions)};
+}
+
 async function sendTaste(token) {
-  const data = preferences(tally(state.reactions())), body = JSON.stringify(data);
+  const data = feedback(), body = JSON.stringify(data);
   await sendPreferences({url: `${contents(FEEDBACK_REPO)}/preferences.json`, token, data});
   state.setSent({at: Date.now(), body});
 }
@@ -347,7 +356,7 @@ async function sendTaste(token) {
 /** 点が変わっていたら送る。失敗しても記事は読めるので、設定画面にだけ理由を出す。 */
 async function sendTasteIfChanged() {
   const token = state.feedbackToken, {at = 0, body} = state.sent ?? {};
-  if (!token || Date.now() - at < SEND_AFTER || body === JSON.stringify(preferences(tally(state.reactions())))) return;
+  if (!token || Date.now() - at < SEND_AFTER || body === JSON.stringify(feedback())) return;
   try {
     await sendTaste(token);
     sendProblem = null;

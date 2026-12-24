@@ -85,6 +85,32 @@ export function richParts(text) {
     /^`[^`]+`$/.test(s) ? ['code', s.slice(1, -1)] : ['text', s]);
 }
 
+// 語の途中で一致しないように、同じ種類の文字が続く場所を除く（「LLMs」の LLM、「サブエージェント」のエージェント）
+const JOINED = ['[A-Za-z0-9]', '[ァ-ヺー]'];
+
+/** 用語の一覧から、本文の中の用語を探す道具を作る。「隔離環境（サンドボックス）」は、かっこの前と中のどちらでも見つける。 */
+export function termFinder(terms) {
+  const forms = new Map();
+  for (const t of terms) {
+    for (const form of [t.term, ...t.term.split(/[（）()]/).map(s => s.trim())]) if (form.length > 1 && !forms.has(form)) forms.set(form, t);
+  }
+  const edge = (char, look) => JOINED.filter(c => new RegExp(c).test(char)).map(c => `(?${look}${c})`).join('');
+  const pattern = [...forms.keys()].sort((a, b) => b.length - a.length)
+    .map(f => edge(f[0], '<!') + f.replace(/[\\^$.*+?()[\]{}|\/-]/g, '\\$&') + edge(f.at(-1), '!')).join('|');
+  return {forms, pattern: pattern && new RegExp(`(${pattern})`)};
+}
+
+/** 文字列を [用語か null, 文字列] の並びに分ける。seen にある用語は分けず、見つけた用語は seen に加える。 */
+export function splitTerms(text, {forms, pattern}, seen) {
+  if (!pattern) return [[null, text]];
+  return text.split(pattern).map((s, i) => {
+    const term = i % 2 ? forms.get(s) : null;
+    if (!term || seen.has(term)) return [null, s];
+    seen.add(term);
+    return [term, s];
+  }).filter(([, s]) => s);
+}
+
 const words = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ja', {granularity: 'word'}) : null;
 
 /** 見出しを、改行してよい位置で分ける。Safari は日本語の文節での改行に対応していないため。 */
